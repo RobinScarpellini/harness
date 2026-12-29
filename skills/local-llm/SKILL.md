@@ -37,9 +37,10 @@ Exact model ID to pass in `"model"`: **`Muse-Glimmer-1.5-30B`** (`text` + `image
 | Preset | Max Context / Slot | Concurrent Slots | Best For |
 | --- | ---: | ---: | --- |
 | `glimmer-1x1m` | `1,048,576` (1M) | 1 | Single ultra-long-context session |
-| `glimmer-2x512k` *(default)* | `524,288` (512K) | 2 | Everyday interactive coding & research |
-| `glimmer-3x384k` | `393,216` (384K) | 3 | Moderate parallel subagents |
-| `glimmer-4x256k` | `262,144` (256K) | 4 | 4-wide parallel coding, benchmarks, batch deep research (~389 t/s agg) |
+| `glimmer-2x640k` *(default)* | `655,360` (640K) | 2 | Everyday interactive coding & research |
+| `glimmer-3x448k` | `458,752` (448K) | 3 | Moderate parallel subagents |
+| `glimmer-4x320k` | `327,680` (320K) | 4 | 4-wide parallel coding, benchmarks, batch deep research (~383 t/s agg) |
+| `glimmer-5x160k` | `163,840` (160K) | 5 | 5-wide parallel subagents / batch fan-out |
 
 - **Reserved context (`--kv-pool full`):** Every slot's context is guaranteed upfront — one long chat cannot starve another, and prompts exceeding the active slot context return HTTP 400.
 - **Switching presets:** Choose on Control (`/control`) or `POST /control/api/mode` (`{"mode": "<preset>"}`), or `/basalt mode <preset>` inside Pi. Always check `GET /control/api/status` first (`active_total == 0` and `wolf.active == false`).
@@ -136,7 +137,7 @@ claude --model "$ANTHROPIC_MODEL"
         "apiKey": "local"
       },
       "models": {
-        "Muse-Glimmer-1.5-30B": { "name": "Muse Glimmer 1.5 (30B)", "limit": { "context": 524288, "output": 32768 } }
+        "Muse-Glimmer-1.5-30B": { "name": "Muse Glimmer 1.5 (30B)", "limit": { "context": 655360, "output": 32768 } }
       }
     }
   },

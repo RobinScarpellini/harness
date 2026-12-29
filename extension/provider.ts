@@ -26,9 +26,10 @@ const DEFAULT_ENDPOINTS = [
 
 const VALID_PRESETS = new Set([
 	"glimmer-1x1m",
-	"glimmer-2x512k",
-	"glimmer-3x384k",
-	"glimmer-4x256k",
+	"glimmer-2x640k",
+	"glimmer-3x448k",
+	"glimmer-4x320k",
+	"glimmer-5x160k",
 ]);
 
 export interface BasaltStatus {
@@ -194,7 +195,7 @@ export async function discoverConnection(cwd: string, env: NodeJS.ProcessEnv = p
 
 function buildModels(status: BasaltStatus | null) {
 	const liveCtx = status?.upstream_model?.context_length || status?.mode_info?.max_context;
-	const glimmerCtx = liveCtx && liveCtx > 0 ? liveCtx : 524288;
+	const glimmerCtx = liveCtx && liveCtx > 0 ? liveCtx : 655360;
 
 	return [
 		{
