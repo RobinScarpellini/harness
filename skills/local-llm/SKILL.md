@@ -7,7 +7,7 @@ description: Call the self-hosted dual-backend LLM stack (llm.scarpellini.me —
 
 Self-hosted **dual-backend** inference stack behind `llm-serv`'s single fair-queue proxy (`:8080` / `https://llm.scarpellini.me`) with unified `/v1/models`, Control UI, per-project telemetry, and Hydro-Sherbrooke energy accounting:
 
-- **`llm-serv` (RTX 5080 16 GB VRAM · Basalt):** **`Muse-Glimmer-1.5-30B`** (Dense STQ 3.0bpw + DFlash-2 `--spec 16`, INT8 KV, Vision).
+- **`llm-serv` (RTX 5080 16 GB VRAM · Basalt):** **`Muse-Glimmer-1.5-30B`** (Dense STQ 3.0bpw + **Thinkingless rank-1 PEFT LoRA** + DFlash-2 `--spec 16`, INT8 KV, Vision; default effort **`xhigh`**).
 - **`mac-mini` (Apple M5 Pro 64 GB unified memory · `llama-swap` + Splash 1.9.3 / `mlx-decision`):** exclusive GPU swapping between **`Mistral-5-Nano`** *(Mac home/default)*, **`Muse-Glimmer-1.5-30B-HQ`** (Q8_0 + BF16 KV), and **`mammoth-1`** (`/v1/systemone` calibrated Decision API).
 
 *(Qwen4 has been retired and removed from the server.)*
@@ -41,7 +41,7 @@ Model resolution is **exact-match only** — Mac models never silently downgrade
 
 | Exact Model ID | Backend | Engine & Quant | Modalities | Context / Slots | Best For |
 | --- | --- | --- | --- | --- | --- |
-| **`Muse-Glimmer-1.5-30B`** *(serv default)* | `llm-serv` RTX 5080 | Basalt · STQ 3.0bpw + DFlash-2 (`--spec 16`, INT8 KV) | Text + Image | Preset-controlled (`1×1M` to `5×160K`, default `2×640K`) | Fastest local interactive coding, parallel subagents, daily work |
+| **`Muse-Glimmer-1.5-30B`** *(serv default)* | `llm-serv` RTX 5080 | Basalt · STQ 3.0bpw + Thinkingless r1 LoRA + DFlash-2 (`--spec 16`, INT8 KV) | Text + Image | Preset-controlled (`1×1M` to `5×160K`, default `2×640K`) | Fastest local interactive coding, parallel subagents, daily work (default `xhigh`) |
 | **`Mistral-5-Nano`** *(Mac home/default)* | `mac-mini` M5 Pro 64 GB | Splash 1.9.3 · NemoChonk-Nano-95B-A7B GSQ-RCO `IQ3_S` + DFlash-2 (`bf16` KV, 100G disk cache) | Text + Image | `4×256K` (up to 1M single-slot) | High-capacity 95B-A7B MoE reasoning, Mac default, Wolf failover target |
 | **`Muse-Glimmer-1.5-30B-HQ`** | `mac-mini` M5 Pro 64 GB | Splash 1.9.3 · `Q8_0` + INT4 assistant + BF16 vision (`bf16` KV, 100G disk cache) | Text + Image | `4×256K` (up to 1M single-slot) | Near-lossless Q8_0 Glimmer when maximum precision matters |
 | **`mammoth-1`** | `mac-mini` M5 Pro 64 GB | `mlx-decision` 1.5.1 · `mammoth-1-8bit` (27B) | Multimodal Decision | `1×16K` (`/v1/systemone`) | Calibrated decision probabilities (`noul` / scoring) via `/v1/systemone`, `/v1/decisions`, `/v1/decide` |
@@ -66,17 +66,17 @@ Every slot's context is guaranteed upfront — one long chat cannot starve anoth
 
 ---
 
-## 3. Recommended `reasoning_effort` (3 Levels on Glimmer — Skip `high`)
+## 3. Recommended `reasoning_effort` (Thinkingless Active on `llm-serv` Glimmer)
 
-**Always set `reasoning_effort` explicitly** (omitting it defaults to `xhigh` on Glimmer). Based on TrueTok v0.2.0 evals on this hardware:
+`Muse-Glimmer-1.5-30B` on `llm-serv` runs permanently with the **`Ash-Eriga/Muse-Glimmer-1.5-30B-Thinkingless`** rank-1 PEFT LoRA (`0.2 MiB` VRAM, DFlash-2 ON), which cuts `xhigh` thinking tokens by **-30% to -36%** while setting a new intelligence high (**`71.8%`** TrueTok 5-track avg, **`15/15` GPQA Diamond**, **`92%` IFEval**, **`93.3%` BFCL**, **`80%` SWE / 0 schema errors**).
 
-| Effort | Best For | Measured Intelligence & Behavior (Glimmer 1.5) |
+| Effort | Best For | Measured Intelligence & Behavior (Glimmer 1.5 + Thinkingless) |
 | --- | --- | --- |
-| **`low`** | Everyday chat, summaries, classification, strict formatting/JSON (IFEval), fast tool calls | **Highest Everyday score (`81.1%`: `92%` IFEval)** + **`95%` BFCL** @ 642 t/s. Less overthinking improves literal constraint following. |
-| **`medium`** *(default)* | Coding, SWE debugging, STEM/math reasoning, multi-source writing & fact-checking | **Peak SWE (`80%`), Reasoning (`80%`, `86.7%` GPQA), BFCL (`95%`)** in half the thinking tokens and half the wall time of `xhigh`. |
-| **`xhigh`** | Hardest single-shot problems, deep verification, editorial judgment | Ties `medium` on SWE (`80%`, **0% tool-schema errors**) and Reasoning (`80%`) at ~2× wall time. |
+| **`xhigh`** *(default)* | Coding, SWE debugging, STEM/math reasoning, deep verification, daily work | **Best overall (`71.8%`):** `100%` GPQA (`15/15`), `92%` IFEval, `93.3%` BFCL, `80%` SWE (0 err) with **-32% SWE / -30% Reasoning tokens** vs Base `xhigh`. *(Also Basalt's native default if `reasoning_effort` is omitted.)* |
+| **`low`** | Trivial chat, fast extraction/classification, simple summaries | Fastest latency (`~5.7s` SWE wall, `92%` IFEval on Base); avoid for hard coding (Thinkingless is tuned for `xhigh`/`high`). |
+| `medium` / `high` | Legacy / optional | Dominated by Thinkingless `xhigh` (`xhigh` beats `high` on every track while using fewer SWE/HumanEval tokens, and avoids the `medium` coding regression). |
 
-*(Avoid `high` on Glimmer: empirically dominated — burns more thinking tokens than `xhigh` with lower accuracy. On `Mistral-5-Nano`, use `low`, `medium`, or `high`.)*
+*(On `Mistral-5-Nano`, use `low`, `medium`, or `high`. On `Muse-Glimmer-1.5-30B-HQ` on Mac mini without Thinkingless, `medium` remains the balanced default and `xhigh` for hardest single-shot work.)*
 
 ---
 
@@ -128,10 +128,10 @@ client = OpenAI(
     default_headers=headers,
 )
 
-# Pick: "Muse-Glimmer-1.5-30B" (RTX 5080), "Mistral-5-Nano" (Mac mini), or "Muse-Glimmer-1.5-30B-HQ" (Mac mini)
+# Pick: "Muse-Glimmer-1.5-30B" (RTX 5080, default xhigh), "Mistral-5-Nano" (Mac mini), or "Muse-Glimmer-1.5-30B-HQ" (Mac mini)
 resp = client.chat.completions.create(
     model="Muse-Glimmer-1.5-30B",
-    reasoning_effort="medium",
+    reasoning_effort="xhigh",
     messages=[{"role": "user", "content": "Hello"}],
 )
 ```
