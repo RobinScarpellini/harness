@@ -1,5 +1,5 @@
 /**
- * Basalt fair-queue proxy connection manager for Pi.
+ * Dual-backend fair-queue proxy connection manager for Pi (RTX 5080 Basalt + Mac mini M5 Pro).
  *
  * - Auto-detects the best reachable endpoint:
  *     1. BASALT_URL / LOCAL_LLM_URL (if explicitly set)
@@ -7,7 +7,8 @@
  *     3. http://192.168.2.11:8080 (same LAN)
  *     4. https://llm.scarpellini.me (external via Cloudflare Access env vars)
  * - Always routes through the fair-queue proxy (:8080 / HTTPS) with mandatory `/p/<project>/v1` tag.
- * - Probes `/control/api/status` on startup to discover live `context_length` and active preset.
+ * - Probes `/control/api/status` and `/p/<project>/v1/models` on startup to discover live
+ *   models (`Muse-Glimmer-1.5-30B`, `Mistral-5-Nano`, `Muse-Glimmer-1.5-30B-HQ`) and context limits.
  * - Registers the `local-llm` provider via `pi.registerProvider()` and provides `/basalt`.
  */
 import { existsSync, readFileSync } from "node:fs";
@@ -17,6 +18,9 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 export const PROVIDER_ID = "local-llm";
 export const GLIMMER_MODEL_ID = "Muse-Glimmer-1.5-30B";
+export const MISTRAL_NANO_MODEL_ID = "Mistral-5-Nano";
+export const GLIMMER_HQ_MODEL_ID = "Muse-Glimmer-1.5-30B-HQ";
+export const MAMMOTH_MODEL_ID = "mammoth-1";
 
 const DEFAULT_ENDPOINTS = [
 	{ origin: "http://127.0.0.1:8080", label: "localhost", timeoutMs: 450, remote: false },
@@ -24,12 +28,66 @@ const DEFAULT_ENDPOINTS = [
 	{ origin: "https://llm.scarpellini.me", label: "remote", timeoutMs: 2000, remote: true },
 ] as const;
 
-const VALID_PRESETS = new Set([
+export const VALID_PRESETS = new Set([
 	"glimmer-1x1m",
-	"glimmer-2x512k",
-	"glimmer-3x384k",
-	"glimmer-4x256k",
+	"glimmer-2x640k",
+	"glimmer-3x448k",
+	"glimmer-4x320k",
+	"glimmer-5x160k",
 ]);
+
+export interface DiscoveredModelEntry {
+	id: string;
+	owned_by?: string;
+	context_length?: number;
+	context_window?: number;
+	architecture?: { input_modalities?: string[]; output_modalities?: string[] };
+	meta?: { backend?: string; is_decision?: boolean; max_context?: number; n_ctx?: number };
+	status?: { value?: string };
+}
+
+export interface MacSplashSummary {
+	model?: string;
+	ready?: boolean;
+	kv_format?: string;
+	maximum_context_tokens?: number;
+	memory_pressure?: string;
+	thermal_state?: string;
+	memory_used_bytes?: number;
+	memory_budget_bytes?: number;
+	kv_fill_pct?: number;
+	kv_used_bytes?: number;
+	kv_capacity_bytes?: number;
+	persistent_cache?: { enabled?: boolean; used_bytes?: number; limit_bytes?: number; token_hit_rate?: number };
+	active_requests?: number;
+	decode_tok_s?: number;
+}
+
+export interface MacMetricsSummary {
+	power_w?: { sys?: number; chip?: number; gpu?: number; ram?: number; cpu?: number; ane?: number };
+	temp_c?: { cpu?: number; gpu?: number };
+	gpu?: { active_pct?: number; freq_mhz?: number };
+	memory?: { total_bytes?: number; used_bytes?: number; wired_bytes?: number; pressure_percent?: number };
+	fans?: { name?: string; rpm?: number; max_rpm?: number }[];
+}
+
+export interface MacBackendStatus {
+	enabled?: boolean;
+	upstream?: string | null;
+	online?: boolean;
+	running?: string[];
+	running_details?: { model?: string; state?: string }[];
+	mode?: string;
+	active_model?: string;
+	home_model?: string;
+	policy?: string;
+	loading?: string | null;
+	models?: Record<string, { alias: string; name?: string; short?: string; default_mode?: string; is_decision?: boolean }>;
+	modes?: Record<string, { model?: string; label?: string; max_context?: number; max_running?: number; kv?: string }>;
+	queue?: { max_concurrent?: number; active_total?: number; queued_by_model?: Record<string, number>; switching?: boolean; switching_to?: string | null };
+	splash?: MacSplashSummary | null;
+	metrics?: MacMetricsSummary | null;
+}
 
 export interface BasaltStatus {
 	engine_state?: string;
@@ -37,10 +95,12 @@ export interface BasaltStatus {
 	active_model?: string;
 	active_alias?: string;
 	policy?: string;
-	upstream_model?: { context_length?: number; id?: string };
+	upstream_model?: { context_length?: number; id?: string; meta?: { n_ctx?: number } };
 	mode_info?: { model?: string; label?: string; max_context?: number; max_running?: number; kv?: string; spec?: number };
-	queue?: { max_concurrent?: number; active_total?: number; switching?: boolean; switching_to?: string | null };
+	queue?: { max_concurrent?: number; active_total?: number; queued_by_model?: Record<string, number>; switching?: boolean; switching_to?: string | null };
 	gpu?: { temp_c?: string; power_w?: string; vram_used_mib?: string; vram_total_mib?: string; util_pct?: string };
+	wolf?: { active?: boolean; switching?: string | null; lan_ip?: string };
+	mac?: MacBackendStatus;
 }
 
 export interface ConnectionState {
@@ -54,6 +114,7 @@ export interface ConnectionState {
 	cfAccessFromEnv: boolean;
 	cfHeaders?: Record<string, string>;
 	status: BasaltStatus | null;
+	discoveredModels: DiscoveredModelEntry[];
 }
 
 /** Read CF-Access headers from existing ~/.pi/agent/models.json if not set in env (never logged). */
@@ -130,6 +191,33 @@ async function probeStatus(origin: string, timeoutMs: number, remote: boolean, c
 	}
 }
 
+async function probeModels(
+	origin: string,
+	projectSlug: string,
+	timeoutMs: number,
+	remote: boolean,
+	cfHeaders?: Record<string, string>,
+): Promise<DiscoveredModelEntry[]> {
+	const controller = new AbortController();
+	const timer = setTimeout(() => controller.abort(), timeoutMs);
+	try {
+		const res = await fetch(`${origin}/p/${projectSlug}/v1/models`, {
+			method: "GET",
+			headers: buildFetchHeaders(remote, cfHeaders),
+			signal: controller.signal,
+		});
+		if (!res.ok) return [];
+		const contentType = res.headers.get("content-type") || "";
+		if (!contentType.includes("application/json")) return [];
+		const payload = (await res.json()) as { data?: DiscoveredModelEntry[] };
+		return Array.isArray(payload?.data) ? payload.data : [];
+	} catch {
+		return [];
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
 export async function discoverConnection(cwd: string, env: NodeJS.ProcessEnv = process.env): Promise<ConnectionState> {
 	const cfAccessFromEnv = Boolean(env.CF_ACCESS_CLIENT_ID && env.CF_ACCESS_CLIENT_SECRET);
 	const cfHeaders: Record<string, string> | undefined = cfAccessFromEnv
@@ -142,7 +230,9 @@ export async function discoverConnection(cwd: string, env: NodeJS.ProcessEnv = p
 		const { origin, embeddedProject } = parseExplicitUrl(explicitUrl);
 		const remote = origin.startsWith("https://");
 		const projectSlug = embeddedProject || resolveProjectSlug(cwd, env);
-		const status = await probeStatus(origin, remote ? 2000 : 800, remote, cfHeaders);
+		const timeoutMs = remote ? 2000 : 800;
+		const status = await probeStatus(origin, timeoutMs, remote, cfHeaders);
+		const discoveredModels = status !== null ? await probeModels(origin, projectSlug, timeoutMs, remote, cfHeaders) : [];
 		return {
 			origin,
 			label: "custom",
@@ -154,6 +244,7 @@ export async function discoverConnection(cwd: string, env: NodeJS.ProcessEnv = p
 			cfAccessFromEnv,
 			cfHeaders,
 			status,
+			discoveredModels,
 		};
 	}
 
@@ -161,6 +252,7 @@ export async function discoverConnection(cwd: string, env: NodeJS.ProcessEnv = p
 	for (const candidate of DEFAULT_ENDPOINTS) {
 		const status = await probeStatus(candidate.origin, candidate.timeoutMs, candidate.remote, cfHeaders);
 		if (status !== null) {
+			const discoveredModels = await probeModels(candidate.origin, projectSlug, candidate.timeoutMs, candidate.remote, cfHeaders);
 			return {
 				origin: candidate.origin,
 				label: candidate.label,
@@ -172,6 +264,7 @@ export async function discoverConnection(cwd: string, env: NodeJS.ProcessEnv = p
 				cfAccessFromEnv,
 				cfHeaders,
 				status,
+				discoveredModels,
 			};
 		}
 	}
@@ -189,18 +282,52 @@ export async function discoverConnection(cwd: string, env: NodeJS.ProcessEnv = p
 		cfAccessFromEnv,
 		cfHeaders,
 		status: null,
+		discoveredModels: [],
 	};
 }
 
-function buildModels(status: BasaltStatus | null) {
-	const liveCtx = status?.upstream_model?.context_length || status?.mode_info?.max_context;
-	const glimmerCtx = liveCtx && liveCtx > 0 ? liveCtx : 524288;
+function resolveEntryContext(entry: DiscoveredModelEntry | undefined, fallback: number): number {
+	const candidates = [entry?.context_length, entry?.context_window, entry?.meta?.n_ctx, entry?.meta?.max_context];
+	for (const c of candidates) {
+		if (typeof c === "number" && Number.isFinite(c) && c > 0) return Math.floor(c);
+	}
+	return fallback;
+}
 
-	return [
+function isDecisionOnly(entry: DiscoveredModelEntry): boolean {
+	if (entry.meta?.is_decision) return true;
+	return entry.id.toLowerCase() === MAMMOTH_MODEL_ID;
+}
+
+export function buildModels(status: BasaltStatus | null, discoveredModels: DiscoveredModelEntry[] = []) {
+	const byId = new Map<string, DiscoveredModelEntry>();
+	for (const entry of discoveredModels) {
+		if (entry && typeof entry.id === "string" && entry.id.trim()) {
+			byId.set(entry.id, entry);
+		}
+	}
+
+	const liveGlimmerCtx =
+		status?.upstream_model?.context_length ||
+		status?.upstream_model?.meta?.n_ctx ||
+		status?.mode_info?.max_context ||
+		resolveEntryContext(byId.get(GLIMMER_MODEL_ID), 655360);
+	const glimmerCtx = liveGlimmerCtx && liveGlimmerCtx > 0 ? liveGlimmerCtx : 655360;
+
+	const models: Array<{
+		id: string;
+		name: string;
+		input: ("text" | "image")[];
+		reasoning: boolean;
+		thinkingLevelMap?: Record<string, string>;
+		contextWindow: number;
+		maxTokens: number;
+		cost: { input: number; output: number; cacheRead: number; cacheWrite: number };
+	}> = [
 		{
 			id: GLIMMER_MODEL_ID,
-			name: "Muse Glimmer 1.5 30B (Basalt)",
-			input: ["text", "image"] as ("text" | "image")[],
+			name: "Muse Glimmer 1.5 30B (RTX 5080 · Basalt)",
+			input: ["text", "image"],
 			reasoning: true,
 			thinkingLevelMap: {
 				minimal: "low",
@@ -214,6 +341,81 @@ function buildModels(status: BasaltStatus | null) {
 			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 		},
 	];
+	const registeredIds = new Set<string>([GLIMMER_MODEL_ID]);
+
+	const macEnabled = Boolean(status?.mac?.enabled);
+	const macModes = status?.mac?.modes || {};
+
+	const registerMistral = (entry?: DiscoveredModelEntry) => {
+		if (registeredIds.has(MISTRAL_NANO_MODEL_ID)) return;
+		const fallbackCtx = macModes["mac-mistral-4x256k"]?.max_context || 262144;
+		models.push({
+			id: MISTRAL_NANO_MODEL_ID,
+			name: "Mistral 5 Nano 95B-A7B (Mac mini · Splash)",
+			input: ["text", "image"],
+			reasoning: true,
+			thinkingLevelMap: {
+				minimal: "low",
+				low: "low",
+				medium: "medium",
+				high: "high",
+				xhigh: "high",
+			},
+			contextWindow: resolveEntryContext(entry, fallbackCtx),
+			maxTokens: 32768,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+		});
+		registeredIds.add(MISTRAL_NANO_MODEL_ID);
+	};
+
+	const registerGlimmerHq = (entry?: DiscoveredModelEntry) => {
+		if (registeredIds.has(GLIMMER_HQ_MODEL_ID)) return;
+		const fallbackCtx = macModes["mac-glimmer-4x256k"]?.max_context || 262144;
+		models.push({
+			id: GLIMMER_HQ_MODEL_ID,
+			name: "Muse Glimmer 1.5 30B HQ (Mac mini · Q8_0 BF16 KV)",
+			input: ["text", "image"],
+			reasoning: true,
+			thinkingLevelMap: {
+				minimal: "low",
+				low: "low",
+				medium: "medium",
+				high: "xhigh",
+				xhigh: "xhigh",
+			},
+			contextWindow: resolveEntryContext(entry, fallbackCtx),
+			maxTokens: 32768,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+		});
+		registeredIds.add(GLIMMER_HQ_MODEL_ID);
+	};
+
+	if (byId.has(MISTRAL_NANO_MODEL_ID) || (macEnabled && status?.mac?.models?.mistral_nano)) {
+		registerMistral(byId.get(MISTRAL_NANO_MODEL_ID));
+	}
+	if (byId.has(GLIMMER_HQ_MODEL_ID) || (macEnabled && status?.mac?.models?.glimmer_hq)) {
+		registerGlimmerHq(byId.get(GLIMMER_HQ_MODEL_ID));
+	}
+
+	// Register any additional non-decision chat models advertised by /v1/models
+	for (const entry of discoveredModels) {
+		if (!entry?.id || registeredIds.has(entry.id) || isDecisionOnly(entry)) continue;
+		const mods = entry.architecture?.input_modalities || [];
+		const input: ("text" | "image")[] = mods.includes("image") ? ["text", "image"] : ["text"];
+		const backendTag = entry.owned_by ? ` (${entry.owned_by})` : "";
+		models.push({
+			id: entry.id,
+			name: `${entry.id}${backendTag}`,
+			input,
+			reasoning: true,
+			contextWindow: resolveEntryContext(entry, 262144),
+			maxTokens: 32768,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+		});
+		registeredIds.add(entry.id);
+	}
+
+	return models;
 }
 
 export function registerBasaltProvider(pi: ExtensionAPI, conn: ConnectionState): void {
@@ -241,26 +443,70 @@ export function registerBasaltProvider(pi: ExtensionAPI, conn: ConnectionState):
 			thinkingFormat: "openai",
 			maxTokensField: "max_tokens",
 		},
-		models: buildModels(conn.status) as any,
+		models: buildModels(conn.status, conn.discoveredModels) as any,
 	} as any);
 }
 
-function formatStatusReport(conn: ConnectionState, usage?: { tokens: number | null; contextWindow: number; percent: number | null }, compactRatio?: number): string {
+const fmtGb = (bytes?: number) => (bytes && bytes > 0 ? `${(bytes / 1024 ** 3).toFixed(1)} GB` : "?");
+
+export function formatStatusReport(
+	conn: ConnectionState,
+	usage?: { tokens: number | null; contextWindow: number; percent: number | null },
+	compactRatio?: number,
+): string {
+	const models = buildModels(conn.status, conn.discoveredModels);
 	const lines = [
-		`Basalt endpoint: ${conn.origin} [${conn.label}] (${conn.reachable ? "online" : "unreachable"})`,
+		`Proxy endpoint:  ${conn.origin} [${conn.label}] (${conn.reachable ? "online" : "unreachable"})`,
 		`Base URL:        ${conn.baseUrl}`,
 		`Project tag:     ${conn.projectSlug}`,
+		`Chat models:     ${models.map((m) => m.id).join(", ")}`,
 	];
 	if (conn.remote && !conn.hasCfAccess) {
 		lines.push("Warning:         Remote endpoint selected without CF_ACCESS_CLIENT_ID / CF_ACCESS_CLIENT_SECRET env vars.");
 	}
 	const s = conn.status;
 	if (s) {
-		const ctx = s.upstream_model?.context_length || s.mode_info?.max_context;
-		lines.push(`Active model:    ${s.active_alias || s.active_model || "unknown"} (mode: ${s.mode || "unknown"}, state: ${s.engine_state || "unknown"})`);
-		if (ctx) lines.push(`Slot context:    ${ctx.toLocaleString()} tokens (slots: ${s.queue?.max_concurrent ?? "?"}, active: ${s.queue?.active_total ?? 0})`);
-		if (s.gpu) {
-			lines.push(`GPU:             ${s.gpu.util_pct ?? "?"}% util · ${s.gpu.vram_used_mib ?? "?"}/${s.gpu.vram_total_mib ?? "?"} MiB VRAM · ${s.gpu.temp_c ?? "?"}°C · ${s.gpu.power_w ?? "?"}W`);
+		const ctx = s.upstream_model?.context_length || s.upstream_model?.meta?.n_ctx || s.mode_info?.max_context;
+		const wolfNote = s.wolf?.active ? " [WOLF GAMING ACTIVE -> Mac failover]" : "";
+		lines.push(`RTX 5080 (serv): ${s.active_alias || s.active_model || "unknown"} (mode: ${s.mode || "unknown"}, state: ${s.engine_state || "unknown"})${wolfNote}`);
+		if (ctx) lines.push(`  Slots/Context: ${ctx.toLocaleString()} tok/slot (${s.queue?.active_total ?? 0}/${s.queue?.max_concurrent ?? "?"} active)`);
+		if (s.gpu && (s.gpu.vram_used_mib || s.gpu.power_w)) {
+			lines.push(`  GPU:           ${s.gpu.util_pct ?? "?"}% util · ${s.gpu.vram_used_mib ?? "?"}/${s.gpu.vram_total_mib ?? "?"} MiB VRAM · ${s.gpu.temp_c ?? "?"}°C · ${s.gpu.power_w ?? "?"}W`);
+		}
+
+		const mac = s.mac;
+		if (mac?.enabled) {
+			const loadedStr = mac.loading
+				? `loading ${mac.loading}`
+				: mac.running?.length
+					? mac.running.join(", ")
+					: "standby (unloaded)";
+			const homeAlias = (mac.home_model && mac.models?.[mac.home_model]?.alias) || mac.home_model || "Mistral-5-Nano";
+			const qTotal = Object.values(mac.queue?.queued_by_model || {}).reduce((a, b) => a + b, 0);
+			const activeSlots = Math.max(mac.queue?.active_total ?? 0, mac.splash?.active_requests ?? 0);
+			lines.push(
+				`Mac mini (M5):   ${mac.online ? "online" : "offline"} · loaded: ${loadedStr} · home: ${homeAlias}`,
+			);
+			lines.push(
+				`  Slots/Queue:   ${activeSlots}/${mac.queue?.max_concurrent ?? 4} active${qTotal ? ` · ${qTotal} queued` : ""}`,
+			);
+			if (mac.splash) {
+				const sp = mac.splash;
+				const pc = sp.persistent_cache;
+				const pcStr = pc?.enabled
+					? ` · disk cache ${fmtGb(pc.used_bytes)} (${Math.round((pc.token_hit_rate ?? 0) * 100)}% tok hit)`
+					: "";
+				lines.push(
+					`  Splash:        mem ${fmtGb(sp.memory_used_bytes)}/${fmtGb(sp.memory_budget_bytes)} · KV ${sp.kv_fill_pct ?? 0}% (${sp.kv_format ?? "bf16"})${pcStr} · ${sp.memory_pressure ?? "?"}/${sp.thermal_state ?? "?"}`,
+				);
+			}
+			if (mac.metrics?.power_w) {
+				const p = mac.metrics.power_w;
+				const t = mac.metrics.temp_c;
+				lines.push(
+					`  Hardware:      ${Math.round(p.sys ?? 0)}W sys (GPU ${Math.round(p.gpu ?? 0)}W, RAM ${Math.round(p.ram ?? 0)}W) · ${Math.round(t?.gpu ?? t?.cpu ?? 0)}°C`,
+				);
+			}
 		}
 	}
 	if (usage && usage.contextWindow) {
@@ -281,7 +527,7 @@ export async function setupBasaltConnection(
 	registerBasaltProvider(pi, conn);
 
 	pi.registerCommand("basalt", {
-		description: "Show Basalt server status, refresh connection, or switch preset (/basalt [status|refresh|mode <preset>])",
+		description: "Show dual-backend status, refresh models, switch RTX 5080 preset or Mac mini model (/basalt [status|refresh|mode <preset>|mac <model|unload|home <model>>])",
 		handler: async (args, ctx) => {
 			const parts = (args || "").trim().split(/\s+/).filter(Boolean);
 			const sub = (parts[0] || "status").toLowerCase();
@@ -329,10 +575,77 @@ export async function setupBasaltConnection(
 				return;
 			}
 
-			// Default: status (fresh quick probe)
-			const freshStatus = await probeStatus(conn.origin, conn.remote ? 2000 : 600, conn.remote, conn.cfHeaders);
+			if (sub === "mac") {
+				const action = parts[1];
+				if (!action) {
+					const msg =
+						"Usage:\n" +
+						"  /basalt mac <Mistral-5-Nano|Muse-Glimmer-1.5-30B-HQ|mammoth-1>\n" +
+						"  /basalt mac unload\n" +
+						"  /basalt mac home <model>";
+					if (ctx.hasUI) ctx.ui.notify(msg, "warning");
+					else console.log(msg);
+					return;
+				}
+				try {
+					let endpoint = "/control/api/mac/model";
+					let payload: Record<string, unknown> = { model: action, preload: true };
+					let label = `loading ${action} on Mac mini`;
+					if (action.toLowerCase() === "unload") {
+						endpoint = "/control/api/mac/unload";
+						payload = {};
+						label = "unloading Mac mini GPU";
+					} else if (action.toLowerCase() === "home") {
+						const homeTarget = parts[2];
+						if (!homeTarget) {
+							const msg = "Usage: /basalt mac home <Mistral-5-Nano|Muse-Glimmer-1.5-30B-HQ|mammoth-1>";
+							if (ctx.hasUI) ctx.ui.notify(msg, "warning");
+							else console.log(msg);
+							return;
+						}
+						endpoint = "/control/api/mac/home";
+						payload = { model: homeTarget };
+						label = `setting Mac mini home model to ${homeTarget}`;
+					}
+					const res = await fetch(`${conn.origin}${endpoint}`, {
+						method: "POST",
+						headers: { "Content-Type": "application/json", ...buildFetchHeaders(conn.remote, conn.cfHeaders) },
+						body: JSON.stringify(payload),
+					});
+					const body = await res.text();
+					if (!res.ok) {
+						const errMsg = `Failed (${label}): HTTP ${res.status} ${body}`;
+						if (ctx.hasUI) ctx.ui.notify(errMsg, "error");
+						else console.error(errMsg);
+						return;
+					}
+					conn = await discoverConnection(ctx.cwd || cwd);
+					registerBasaltProvider(pi, conn);
+					const okMsg = `Mac mini updated (${label}).\n${formatStatusReport(conn, ctx.getContextUsage(), getCompactRatio())}`;
+					if (ctx.hasUI) ctx.ui.notify(okMsg, "info");
+					else console.log(okMsg);
+				} catch (err: any) {
+					const errMsg = `Error controlling Mac mini: ${err?.message || String(err)}`;
+					if (ctx.hasUI) ctx.ui.notify(errMsg, "error");
+					else console.error(errMsg);
+				}
+				return;
+			}
+
+			// Default: status (fresh quick probe of status + models)
+			const timeoutMs = conn.remote ? 2000 : 600;
+			const [freshStatus, freshModels] = await Promise.all([
+				probeStatus(conn.origin, timeoutMs, conn.remote, conn.cfHeaders),
+				probeModels(conn.origin, conn.projectSlug, timeoutMs, conn.remote, conn.cfHeaders),
+			]);
 			if (freshStatus) {
-				conn = { ...conn, reachable: true, status: freshStatus };
+				conn = {
+					...conn,
+					reachable: true,
+					status: freshStatus,
+					discoveredModels: freshModels.length ? freshModels : conn.discoveredModels,
+				};
+				registerBasaltProvider(pi, conn);
 			}
 			const report = formatStatusReport(conn, ctx.getContextUsage(), getCompactRatio());
 			if (ctx.hasUI) ctx.ui.notify(report, conn.reachable ? "info" : "warning");

@@ -1,6 +1,16 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { parseExplicitUrl, resolveProjectSlug, sanitizeProjectSlug } from "../extension/provider.ts";
+import {
+	GLIMMER_HQ_MODEL_ID,
+	GLIMMER_MODEL_ID,
+	MISTRAL_NANO_MODEL_ID,
+	VALID_PRESETS,
+	buildModels,
+	formatStatusReport,
+	parseExplicitUrl,
+	resolveProjectSlug,
+	sanitizeProjectSlug,
+} from "../extension/provider.ts";
 import { getSoftCompactRatio, getSoftCompactTokenCap, searchBranchTurns } from "../extension/soft-compact-core.ts";
 
 describe("provider helpers", () => {
@@ -27,6 +37,108 @@ describe("provider helpers", () => {
 		assert.deepEqual(parseExplicitUrl("http://192.168.2.11:8080"), {
 			origin: "http://192.168.2.11:8080",
 		});
+	});
+
+	it("exposes all 5 maximized RTX 5080 presets", () => {
+		for (const preset of ["glimmer-1x1m", "glimmer-2x640k", "glimmer-3x448k", "glimmer-4x320k", "glimmer-5x160k"]) {
+			assert.ok(VALID_PRESETS.has(preset), `missing preset ${preset}`);
+		}
+	});
+
+	it("discovers dual-backend chat models from /v1/models and excludes decision-only mammoth-1", () => {
+		const status = {
+			mode: "glimmer-2x640k",
+			mode_info: { max_context: 655360, max_running: 2 },
+			mac: {
+				enabled: true,
+				online: true,
+				models: {
+					mistral_nano: { alias: MISTRAL_NANO_MODEL_ID },
+					glimmer_hq: { alias: GLIMMER_HQ_MODEL_ID },
+					mammoth: { alias: "mammoth-1", is_decision: true },
+				},
+				modes: {
+					"mac-mistral-4x256k": { max_context: 262144, max_running: 4 },
+					"mac-glimmer-4x256k": { max_context: 262144, max_running: 4 },
+				},
+			},
+		};
+		const discovered = [
+			{ id: GLIMMER_MODEL_ID, owned_by: "basalt", context_length: 655360 },
+			{ id: MISTRAL_NANO_MODEL_ID, owned_by: "mac-mini", context_length: 262144 },
+			{ id: GLIMMER_HQ_MODEL_ID, owned_by: "mac-mini", context_length: 524288 },
+			{ id: "mammoth-1", owned_by: "mac-mini", context_length: 16384, meta: { is_decision: true } },
+			{ id: "Future-Chat-Model", owned_by: "mac-mini", context_length: 131072, architecture: { input_modalities: ["text", "image"] } },
+		];
+		const models = buildModels(status, discovered);
+		assert.deepEqual(
+			models.map((m) => m.id),
+			[GLIMMER_MODEL_ID, MISTRAL_NANO_MODEL_ID, GLIMMER_HQ_MODEL_ID, "Future-Chat-Model"],
+		);
+		assert.equal(models[0].contextWindow, 655360);
+		assert.equal(models[1].contextWindow, 262144);
+		assert.equal(models[2].contextWindow, 524288);
+		assert.equal(models[3].contextWindow, 131072);
+		assert.deepEqual(models[3].input, ["text", "image"]);
+	});
+
+	it("formats dual-backend status report covering serv and Mac mini", () => {
+		const report = formatStatusReport(
+			{
+				origin: "http://127.0.0.1:8080",
+				label: "localhost",
+				remote: false,
+				projectSlug: "pi-oppi-llm",
+				baseUrl: "http://127.0.0.1:8080/p/pi-oppi-llm/v1",
+				reachable: true,
+				hasCfAccess: false,
+				cfAccessFromEnv: false,
+				discoveredModels: [
+					{ id: GLIMMER_MODEL_ID, context_length: 327680 },
+					{ id: MISTRAL_NANO_MODEL_ID, context_length: 262144 },
+					{ id: GLIMMER_HQ_MODEL_ID, context_length: 262144 },
+				],
+				status: {
+					engine_state: "loaded",
+					mode: "glimmer-4x320k",
+					active_alias: GLIMMER_MODEL_ID,
+					mode_info: { max_context: 327680, max_running: 4 },
+					queue: { active_total: 1, max_concurrent: 4 },
+					gpu: { util_pct: "42", vram_used_mib: "15390", vram_total_mib: "16303", temp_c: "58", power_w: "180" },
+					mac: {
+						enabled: true,
+						online: true,
+						running: [GLIMMER_HQ_MODEL_ID],
+						home_model: "mistral_nano",
+						models: {
+							mistral_nano: { alias: MISTRAL_NANO_MODEL_ID },
+							glimmer_hq: { alias: GLIMMER_HQ_MODEL_ID },
+						},
+						queue: { active_total: 1, max_concurrent: 4, queued_by_model: { glimmer_hq: 2 } },
+						splash: {
+							memory_used_bytes: 40 * 1024 ** 3,
+							memory_budget_bytes: 54 * 1024 ** 3,
+							kv_fill_pct: 17.3,
+							kv_format: "bf16",
+							memory_pressure: "normal",
+							thermal_state: "nominal",
+							persistent_cache: { enabled: true, used_bytes: 8 * 1024 ** 3, token_hit_rate: 0.63 },
+						},
+						metrics: {
+							power_w: { sys: 58, gpu: 24, ram: 6 },
+							temp_c: { gpu: 82 },
+						},
+					},
+				},
+			},
+			{ tokens: 64000, contextWindow: 327680, percent: 19.5 },
+			0.55,
+		);
+		assert.match(report, /RTX 5080 \(serv\): Muse-Glimmer-1\.5-30B/);
+		assert.match(report, /Mac mini \(M5\):\s+online · loaded: Muse-Glimmer-1\.5-30B-HQ · home: Mistral-5-Nano/);
+		assert.match(report, /KV 17\.3% \(bf16\)/);
+		assert.match(report, /58W sys/);
+		assert.match(report, /soft-compact @ 55%/);
 	});
 });
 

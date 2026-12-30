@@ -1,10 +1,11 @@
 /**
- * basalt-oppi: Complete Oppi coding-agent harness + auto-connecting Basalt provider +
+ * harness: Complete Oppi coding-agent harness + auto-connecting local-llm provider
+ * (RTX 5080 Basalt + Mac mini M5 Pro Splash/llama-swap behind fairqueue_proxy) +
  * benchmarked long-session upgrades (55% soft compaction, lossless session history search,
  * and hot-cache truncation auto-continue).
  *
  * Install:
- *   pi install git:github.com/RobinScarpellini/basalt-oppi
+ *   pi install git:github.com/RobinScarpellini/harness
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { registerOppiCore } from "./oppi-core.ts";
