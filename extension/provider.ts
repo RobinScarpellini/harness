@@ -31,9 +31,9 @@ const DEFAULT_ENDPOINTS = [
 export const VALID_PRESETS = new Set([
 	"glimmer-1x1m",
 	"glimmer-2x640k",
-	"glimmer-3x448k",
-	"glimmer-4x320k",
-	"glimmer-5x160k",
+	"glimmer-3x512k",
+	"glimmer-4x384k",
+	"glimmer-5x192k",
 ]);
 
 export interface DiscoveredModelEntry {
@@ -333,7 +333,7 @@ export function buildModels(status: BasaltStatus | null, discoveredModels: Disco
 				minimal: "low",
 				low: "low",
 				medium: "medium",
-				high: "xhigh",
+				high: "high",
 				xhigh: "xhigh",
 			},
 			contextWindow: glimmerCtx,
@@ -348,18 +348,20 @@ export function buildModels(status: BasaltStatus | null, discoveredModels: Disco
 
 	const registerMistral = (entry?: DiscoveredModelEntry) => {
 		if (registeredIds.has(MISTRAL_NANO_MODEL_ID)) return;
-		const fallbackCtx = macModes["mac-mistral-4x256k"]?.max_context || 262144;
+		const fallbackCtx = macModes["mac-mistral-4x512k"]?.max_context || macModes["mac-mistral-4x256k"]?.max_context || 524288;
 		models.push({
 			id: MISTRAL_NANO_MODEL_ID,
 			name: "Mistral 5 Nano 95B-A7B (Mac mini · Splash)",
 			input: ["text", "image"],
 			reasoning: true,
 			thinkingLevelMap: {
+				off: "low",
 				minimal: "low",
 				low: "low",
-				medium: "medium",
+				medium: "low",
 				high: "high",
-				xhigh: "high",
+				xhigh: "max",
+				max: "max",
 			},
 			contextWindow: resolveEntryContext(entry, fallbackCtx),
 			maxTokens: 32768,
@@ -370,7 +372,7 @@ export function buildModels(status: BasaltStatus | null, discoveredModels: Disco
 
 	const registerGlimmerHq = (entry?: DiscoveredModelEntry) => {
 		if (registeredIds.has(GLIMMER_HQ_MODEL_ID)) return;
-		const fallbackCtx = macModes["mac-glimmer-4x256k"]?.max_context || 262144;
+		const fallbackCtx = macModes["mac-glimmer-4x512k"]?.max_context || macModes["mac-glimmer-4x256k"]?.max_context || 524288;
 		models.push({
 			id: GLIMMER_HQ_MODEL_ID,
 			name: "Muse Glimmer 1.5 30B HQ (Mac mini · Q8_0 BF16 KV)",
@@ -380,7 +382,7 @@ export function buildModels(status: BasaltStatus | null, discoveredModels: Disco
 				minimal: "low",
 				low: "low",
 				medium: "medium",
-				high: "xhigh",
+				high: "high",
 				xhigh: "xhigh",
 			},
 			contextWindow: resolveEntryContext(entry, fallbackCtx),

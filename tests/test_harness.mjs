@@ -11,6 +11,7 @@ import {
 	resolveProjectSlug,
 	sanitizeProjectSlug,
 } from "../extension/provider.ts";
+import { MISTRAL_VIBE_GUIDANCE, buildSystemPrompt as systemPrompt, isMistralModel } from "../extension/oppi-prompt.ts";
 import { getSoftCompactRatio, getSoftCompactTokenCap, searchBranchTurns } from "../extension/soft-compact-core.ts";
 
 describe("provider helpers", () => {
@@ -40,7 +41,7 @@ describe("provider helpers", () => {
 	});
 
 	it("exposes all 5 maximized RTX 5080 presets", () => {
-		for (const preset of ["glimmer-1x1m", "glimmer-2x640k", "glimmer-3x448k", "glimmer-4x320k", "glimmer-5x160k"]) {
+		for (const preset of ["glimmer-1x1m", "glimmer-2x640k", "glimmer-3x512k", "glimmer-4x384k", "glimmer-5x192k"]) {
 			assert.ok(VALID_PRESETS.has(preset), `missing preset ${preset}`);
 		}
 	});
@@ -58,14 +59,14 @@ describe("provider helpers", () => {
 					mammoth: { alias: "mammoth-1", is_decision: true },
 				},
 				modes: {
-					"mac-mistral-4x256k": { max_context: 262144, max_running: 4 },
-					"mac-glimmer-4x256k": { max_context: 262144, max_running: 4 },
+					"mac-mistral-4x512k": { max_context: 524288, max_running: 4 },
+					"mac-glimmer-4x512k": { max_context: 524288, max_running: 4 },
 				},
 			},
 		};
 		const discovered = [
 			{ id: GLIMMER_MODEL_ID, owned_by: "basalt", context_length: 655360 },
-			{ id: MISTRAL_NANO_MODEL_ID, owned_by: "mac-mini", context_length: 262144 },
+			{ id: MISTRAL_NANO_MODEL_ID, owned_by: "mac-mini", context_length: 524288 },
 			{ id: GLIMMER_HQ_MODEL_ID, owned_by: "mac-mini", context_length: 524288 },
 			{ id: "mammoth-1", owned_by: "mac-mini", context_length: 16384, meta: { is_decision: true } },
 			{ id: "Future-Chat-Model", owned_by: "mac-mini", context_length: 131072, architecture: { input_modalities: ["text", "image"] } },
@@ -76,10 +77,32 @@ describe("provider helpers", () => {
 			[GLIMMER_MODEL_ID, MISTRAL_NANO_MODEL_ID, GLIMMER_HQ_MODEL_ID, "Future-Chat-Model"],
 		);
 		assert.equal(models[0].contextWindow, 655360);
-		assert.equal(models[1].contextWindow, 262144);
+		assert.equal(models[0].thinkingLevelMap?.high, "high");
+		assert.equal(models[0].thinkingLevelMap?.xhigh, "xhigh");
+		assert.equal(models[1].contextWindow, 524288);
+		assert.equal(models[1].thinkingLevelMap?.low, "low");
+		assert.equal(models[1].thinkingLevelMap?.medium, "low");
+		assert.equal(models[1].thinkingLevelMap?.high, "high");
+		assert.equal(models[1].thinkingLevelMap?.xhigh, "max");
 		assert.equal(models[2].contextWindow, 524288);
+		assert.equal(models[2].thinkingLevelMap?.high, "high");
 		assert.equal(models[3].contextWindow, 131072);
 		assert.deepEqual(models[3].input, ["text", "image"]);
+	});
+
+	it("applies Mistral-Vibe execution discipline only to Mistral models", () => {
+		assert.equal(isMistralModel("Mistral-5-Nano"), true);
+		assert.equal(isMistralModel("openai/Mistral-5-Nano"), true);
+		assert.equal(isMistralModel("NemoChonk-Nano-95B"), true);
+		assert.equal(isMistralModel("Muse-Glimmer-1.5-30B"), false);
+		assert.equal(isMistralModel("Muse-Glimmer-1.5-30B-HQ"), false);
+
+		const glimmerPrompt = systemPrompt("/app", [], "Muse-Glimmer-1.5-30B");
+		const mistralPrompt = systemPrompt("/app", [], "Mistral-5-Nano");
+		assert.ok(!glimmerPrompt.includes(MISTRAL_VIBE_GUIDANCE));
+		assert.ok(mistralPrompt.includes(MISTRAL_VIBE_GUIDANCE));
+		assert.match(mistralPrompt, /keep your reasoning short/i);
+		assert.match(mistralPrompt, /parallel in one response/i);
 	});
 
 	it("formats dual-backend status report covering serv and Mac mini", () => {
@@ -94,15 +117,15 @@ describe("provider helpers", () => {
 				hasCfAccess: false,
 				cfAccessFromEnv: false,
 				discoveredModels: [
-					{ id: GLIMMER_MODEL_ID, context_length: 327680 },
+					{ id: GLIMMER_MODEL_ID, context_length: 393216 },
 					{ id: MISTRAL_NANO_MODEL_ID, context_length: 262144 },
 					{ id: GLIMMER_HQ_MODEL_ID, context_length: 262144 },
 				],
 				status: {
 					engine_state: "loaded",
-					mode: "glimmer-4x320k",
+					mode: "glimmer-4x384k",
 					active_alias: GLIMMER_MODEL_ID,
-					mode_info: { max_context: 327680, max_running: 4 },
+					mode_info: { max_context: 393216, max_running: 4 },
 					queue: { active_total: 1, max_concurrent: 4 },
 					gpu: { util_pct: "42", vram_used_mib: "15390", vram_total_mib: "16303", temp_c: "58", power_w: "180" },
 					mac: {
@@ -131,7 +154,7 @@ describe("provider helpers", () => {
 					},
 				},
 			},
-			{ tokens: 64000, contextWindow: 327680, percent: 19.5 },
+			{ tokens: 64000, contextWindow: 393216, percent: 16.3 },
 			0.55,
 		);
 		assert.match(report, /RTX 5080 \(serv\): Muse-Glimmer-1\.5-30B/);
