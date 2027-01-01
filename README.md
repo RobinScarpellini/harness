@@ -5,9 +5,9 @@ Unified [Pi](https://pi.dev) coding-agent harness and `local-llm` skill reposito
 ## Contents
 
 - **`extension/`** — Pi extension package:
-  - Oppi core (`oppi-core.ts`): reworked `bash`, `read`, `edit`, `write` tools and lean system prompt (adapted from [`@huggingface/oppi`](https://github.com/huggingface/oppi), works with any Pi provider).
+  - Oppi core (`oppi-core.ts`): reworked `bash`, `read`, `edit`, `write` tools and lean system prompt (adapted from [`@huggingface/oppi`](https://github.com/huggingface/oppi), works with any Pi provider), plus Mistral-only execution discipline adapted from [`mistralai/mistral-vibe`](https://github.com/mistralai/mistral-vibe) (the canonical reference harness for Mistral models — check Vibe releases for Mistral prompt/effort/tool updates).
   - Long-session runtime (`soft-compact.ts`): adaptive ~55% soft compaction, lossless `search_session_history` tool over raw verbatim branch turns, and hot-cache auto-continue on max-token truncation.
-  - Local server auto-connection (`provider.ts`): registers the `local-llm` provider (auto-detecting localhost → LAN → remote HTTPS with Cloudflare Access env/fallback headers, `/p/<project>/v1` tagging, unified `/v1/models` discovery for `Muse-Glimmer-1.5-30B` on RTX 5080 and `Mistral-5-Nano` / `Muse-Glimmer-1.5-30B-HQ` on Mac mini M5 Pro, live `context_length`, and `/basalt` dual-backend status + control commands) without restricting Oppi to any single backend.
+  - Local server auto-connection (`provider.ts`): registers the `local-llm` provider (auto-detecting localhost → LAN → remote HTTPS with Cloudflare Access env/fallback headers, `/p/<project>/v1` tagging, unified `/v1/models` discovery of chat models such as `Muse-Glimmer-1.5-30B` and `Mistral-5-Nano` on the RTX 5080, live `context_length`, and `/basalt` dual-backend status + control commands) without restricting Oppi to any single backend.
 - **`skills/local-llm/`** — Cross-client `local-llm` skill (`SKILL.md`) for Pi, Antigravity, Claude Code, OpenCode, Codex, and other agents.
 
 ## Install

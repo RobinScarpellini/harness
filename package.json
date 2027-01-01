@@ -1,6 +1,6 @@
 {
   "name": "harness",
-  "version": "0.2.0",
+  "version": "0.2.2",
   "description": "Oppi-based Pi coding-agent harness + local-llm skill bundle (reworked tools, lean prompt, adaptive soft compaction, lossless session history search, truncation auto-continue, and local server provider integration)",
   "license": "Apache-2.0",
   "repository": {

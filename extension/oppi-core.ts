@@ -17,6 +17,9 @@ import {
 	type ExtensionAPI,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { MISTRAL_VIBE_GUIDANCE, buildSystemPrompt, isMistralModel } from "./oppi-prompt.ts";
+
+export { MISTRAL_VIBE_GUIDANCE, isMistralModel };
 
 const num = (name: string, fallback: number) => {
 	const value = Number(process.env[name]);
@@ -30,23 +33,15 @@ const OUTPUT_DIR = process.env.OPPI_OUTPUT_DIR || (WIN ? join(tmpdir(), "oppi-ou
 const KILL_GRACE_MS = 2_000;
 const EDIT_SNIPPET_CHARS = 3_000;
 
-export function systemPrompt(cwd: string, contextFiles: { path: string; content: string }[] = []): string {
-	const parts = [
-		`You are oppi, an autonomous coding agent working in a terminal. No one will answer questions: work until the task is fully done, verify the result, then reply with a short summary.
-
-Tools: bash, read, edit, write, search_session_history.
-- bash: each call runs in a fresh shell in ${cwd} (cd does not carry over). A command is stopped after ${DEFAULT_TIMEOUT_S}s unless you pass a larger timeout (seconds). Output over ${MAX_OUTPUT_CHARS} chars keeps its start and end; the full output is saved to a file.
-- Start servers and long jobs in the background: nohup CMD > /tmp/NAME.log 2>&1 & . They keep running after the call returns and after you finish.
-- read: view a file (offset/limit for long ones) or an image.
-- edit: exact-text replacements in one file; put several changes to a file in one call.
-- write: create or overwrite a file.
-- search_session_history: search earlier verbatim turns of this session (including pre-compaction history) when you need exact specs, constraints, paths, or error codes from earlier turns.
-
-Use the facts the task and its files give you (dates, versions, paths, data) over your own assumptions.`,
-	];
-	for (const file of contextFiles) parts.push(`Instructions from ${file.path}:\n${file.content}`);
-	parts.push(`Working directory: ${cwd}`);
-	return parts.join("\n\n");
+export function systemPrompt(
+	cwd: string,
+	contextFiles: { path: string; content: string }[] = [],
+	modelId?: string | null,
+): string {
+	return buildSystemPrompt(cwd, contextFiles, modelId, {
+		defaultTimeoutS: DEFAULT_TIMEOUT_S,
+		maxOutputChars: MAX_OUTPUT_CHARS,
+	});
 }
 
 function alias(args: unknown, map: Record<string, string>): unknown {
@@ -393,7 +388,8 @@ export function registerOppiCore(pi: ExtensionAPI, cwd: string): void {
 	pi.registerTool(writeTool(cwd) as any);
 	pi.on("before_agent_start", (event: any, ctx: any) => {
 		const options = event.systemPromptOptions ?? {};
-		const parts = [systemPrompt((options.cwd ?? ctx?.cwd ?? cwd).replace(/\\/g, "/"), options.contextFiles ?? [])];
+		const modelId = ctx?.model?.id ?? event?.model?.id ?? null;
+		const parts = [systemPrompt((options.cwd ?? ctx?.cwd ?? cwd).replace(/\\/g, "/"), options.contextFiles ?? [], modelId)];
 		// Preserve any extra prompt sections added by third-party Pi extensions (e.g. TokenEconomizer/skills)
 		const extraSections = options.sections as Record<string, string> | undefined;
 		if (extraSections && typeof extraSections === "object") {

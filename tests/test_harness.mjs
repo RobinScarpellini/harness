@@ -40,10 +40,30 @@ describe("provider helpers", () => {
 		});
 	});
 
-	it("exposes all 5 maximized RTX 5080 presets", () => {
-		for (const preset of ["glimmer-1x1m", "glimmer-2x640k", "glimmer-3x512k", "glimmer-4x384k", "glimmer-5x192k"]) {
+	it("exposes all 5 maximized RTX 5080 Glimmer presets plus Mistral-5-Nano preset", () => {
+		for (const preset of ["glimmer-1x1m", "glimmer-2x640k", "glimmer-3x512k", "glimmer-4x384k", "glimmer-5x192k", "mistral-1x200k"]) {
 			assert.ok(VALID_PRESETS.has(preset), `missing preset ${preset}`);
 		}
+	});
+
+	it("discovers Basalt-hosted Mistral-5-Nano on RTX 5080 without overwriting Glimmer context", () => {
+		const status = {
+			active_model: "mistral",
+			mode: "mistral-1x200k",
+			mode_info: { model: "mistral", max_context: 204800, max_running: 1 },
+		};
+		const discovered = [
+			{ id: MISTRAL_NANO_MODEL_ID, owned_by: "basalt", context_length: 204800 },
+			{ id: GLIMMER_MODEL_ID, owned_by: "basalt", context_length: 393216, status: { value: "standby" } },
+		];
+		const models = buildModels(status, discovered);
+		const glimmer = models.find((m) => m.id === GLIMMER_MODEL_ID);
+		const mistral = models.find((m) => m.id === MISTRAL_NANO_MODEL_ID);
+		assert.equal(glimmer?.contextWindow, 393216);
+		assert.equal(mistral?.contextWindow, 204800);
+		assert.match(mistral?.name || "", /RTX 5080 · Basalt/);
+		assert.equal(mistral?.thinkingLevelMap?.medium, "low");
+		assert.equal(mistral?.thinkingLevelMap?.xhigh, "max");
 	});
 
 	it("discovers dual-backend chat models from /v1/models and excludes decision-only mammoth-1", () => {
@@ -69,6 +89,8 @@ describe("provider helpers", () => {
 			{ id: MISTRAL_NANO_MODEL_ID, owned_by: "mac-mini", context_length: 524288 },
 			{ id: GLIMMER_HQ_MODEL_ID, owned_by: "mac-mini", context_length: 524288 },
 			{ id: "mammoth-1", owned_by: "mac-mini", context_length: 16384, meta: { is_decision: true } },
+			{ id: "weave-8b-v0.1", owned_by: "mac-mini", context_length: 16384, meta: { is_decision: true, is_relational: true } },
+			{ id: "chronos-2", owned_by: "win-desktop", context_length: 8192, meta: { is_forecast: true } },
 			{ id: "Future-Chat-Model", owned_by: "mac-mini", context_length: 131072, architecture: { input_modalities: ["text", "image"] } },
 		];
 		const models = buildModels(status, discovered);

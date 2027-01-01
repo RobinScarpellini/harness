@@ -15,12 +15,14 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { isMistralModel } from "./oppi-prompt.ts";
 
 export const PROVIDER_ID = "local-llm";
 export const GLIMMER_MODEL_ID = "Muse-Glimmer-1.5-30B";
 export const MISTRAL_NANO_MODEL_ID = "Mistral-5-Nano";
 export const GLIMMER_HQ_MODEL_ID = "Muse-Glimmer-1.5-30B-HQ";
 export const MAMMOTH_MODEL_ID = "mammoth-1";
+export const WEAVE_MODEL_ID = "weave-8b-v0.1";
 
 const DEFAULT_ENDPOINTS = [
 	{ origin: "http://127.0.0.1:8080", label: "localhost", timeoutMs: 450, remote: false },
@@ -34,7 +36,18 @@ export const VALID_PRESETS = new Set([
 	"glimmer-3x512k",
 	"glimmer-4x384k",
 	"glimmer-5x192k",
+	"mistral-1x200k",
 ]);
+
+const MISTRAL_THINKING_LEVEL_MAP: Record<string, string> = {
+	off: "low",
+	minimal: "low",
+	low: "low",
+	medium: "low",
+	high: "high",
+	xhigh: "max",
+	max: "max",
+};
 
 export interface DiscoveredModelEntry {
 	id: string;
@@ -42,7 +55,7 @@ export interface DiscoveredModelEntry {
 	context_length?: number;
 	context_window?: number;
 	architecture?: { input_modalities?: string[]; output_modalities?: string[] };
-	meta?: { backend?: string; is_decision?: boolean; max_context?: number; n_ctx?: number };
+	meta?: { backend?: string; is_decision?: boolean; is_relational?: boolean; is_forecast?: boolean; max_context?: number; n_ctx?: number };
 	status?: { value?: string };
 }
 
@@ -295,8 +308,9 @@ function resolveEntryContext(entry: DiscoveredModelEntry | undefined, fallback: 
 }
 
 function isDecisionOnly(entry: DiscoveredModelEntry): boolean {
-	if (entry.meta?.is_decision) return true;
-	return entry.id.toLowerCase() === MAMMOTH_MODEL_ID;
+	if (entry.meta?.is_decision || entry.meta?.is_relational || entry.meta?.is_forecast) return true;
+	const low = entry.id.toLowerCase();
+	return low === MAMMOTH_MODEL_ID || low === WEAVE_MODEL_ID;
 }
 
 export function buildModels(status: BasaltStatus | null, discoveredModels: DiscoveredModelEntry[] = []) {
@@ -307,10 +321,13 @@ export function buildModels(status: BasaltStatus | null, discoveredModels: Disco
 		}
 	}
 
+	const servIsGlimmer = !status?.active_model || status.active_model === "glimmer";
 	const liveGlimmerCtx =
-		status?.upstream_model?.context_length ||
-		status?.upstream_model?.meta?.n_ctx ||
-		status?.mode_info?.max_context ||
+		(servIsGlimmer
+			? status?.upstream_model?.context_length ||
+				status?.upstream_model?.meta?.n_ctx ||
+				status?.mode_info?.max_context
+			: undefined) ||
 		resolveEntryContext(byId.get(GLIMMER_MODEL_ID), 655360);
 	const glimmerCtx = liveGlimmerCtx && liveGlimmerCtx > 0 ? liveGlimmerCtx : 655360;
 
@@ -348,21 +365,21 @@ export function buildModels(status: BasaltStatus | null, discoveredModels: Disco
 
 	const registerMistral = (entry?: DiscoveredModelEntry) => {
 		if (registeredIds.has(MISTRAL_NANO_MODEL_ID)) return;
-		const fallbackCtx = macModes["mac-mistral-4x512k"]?.max_context || macModes["mac-mistral-4x256k"]?.max_context || 524288;
+		const isBasalt =
+			entry?.owned_by === "basalt" ||
+			entry?.meta?.backend === "basalt" ||
+			status?.active_model === "mistral";
+		const fallbackCtx = isBasalt
+			? (status?.active_model === "mistral" ? status?.mode_info?.max_context : undefined) || 204800
+			: macModes["mac-mistral-4x512k"]?.max_context || macModes["mac-mistral-4x256k"]?.max_context || 524288;
 		models.push({
 			id: MISTRAL_NANO_MODEL_ID,
-			name: "Mistral 5 Nano 95B-A7B (Mac mini · Splash)",
+			name: isBasalt
+				? "Mistral 5 Nano 95B-A7B (RTX 5080 · Basalt)"
+				: "Mistral 5 Nano 95B-A7B (Mac mini · Splash)",
 			input: ["text", "image"],
 			reasoning: true,
-			thinkingLevelMap: {
-				off: "low",
-				minimal: "low",
-				low: "low",
-				medium: "low",
-				high: "high",
-				xhigh: "max",
-				max: "max",
-			},
+			thinkingLevelMap: { ...MISTRAL_THINKING_LEVEL_MAP },
 			contextWindow: resolveEntryContext(entry, fallbackCtx),
 			maxTokens: 32768,
 			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -392,7 +409,11 @@ export function buildModels(status: BasaltStatus | null, discoveredModels: Disco
 		registeredIds.add(GLIMMER_HQ_MODEL_ID);
 	};
 
-	if (byId.has(MISTRAL_NANO_MODEL_ID) || (macEnabled && status?.mac?.models?.mistral_nano)) {
+	if (
+		byId.has(MISTRAL_NANO_MODEL_ID) ||
+		status?.active_model === "mistral" ||
+		(macEnabled && status?.mac?.models?.mistral_nano)
+	) {
 		registerMistral(byId.get(MISTRAL_NANO_MODEL_ID));
 	}
 	if (byId.has(GLIMMER_HQ_MODEL_ID) || (macEnabled && status?.mac?.models?.glimmer_hq)) {
@@ -410,6 +431,7 @@ export function buildModels(status: BasaltStatus | null, discoveredModels: Disco
 			name: `${entry.id}${backendTag}`,
 			input,
 			reasoning: true,
+			...(isMistralModel(entry.id) ? { thinkingLevelMap: { ...MISTRAL_THINKING_LEVEL_MAP } } : {}),
 			contextWindow: resolveEntryContext(entry, 262144),
 			maxTokens: 32768,
 			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
